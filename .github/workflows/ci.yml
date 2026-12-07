@@ -15,7 +15,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
 
-      # Zotero bootstrapped extension: build.sh zips the sources into the .xpi.
+      - name: Run tests
+        run: node --test test/*.test.js
+
+      # Zotero bootstrapped extension: build.sh zips the sources into the .xpi and regenerates update.json.
       - name: Build XPI
         run: bash build.sh
 
@@ -23,3 +26,7 @@ jobs:
         run: |
           test -f zotero-audit.xpi
           unzip -l zotero-audit.xpi
+
+      # The build is reproducible, so a difference means the sources changed without a rebuild.
+      - name: Verify committed XPI and update.json are current
+        run: git diff --exit-code -- zotero-audit.xpi update.json

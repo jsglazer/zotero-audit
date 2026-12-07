@@ -1,4 +1,4 @@
-/* bootstrap.js — Zotero Audit v1.0.15
+/* bootstrap.js — Zotero Audit v1.0.16
  * Zotero 7+ bootstrapped extension entry point.
  * chrome.manifest is NOT auto-processed; must be registered via
  * aomStartup.registerChrome() in startup() so chrome:// URLs resolve.
@@ -28,6 +28,8 @@ var ZoteroAudit = {
     let shownWelcome = false;
     for (const win of Zotero.getMainWindows()) {
       if (!win.ZoteroPane) continue;
+      // Versions before 1.0.16 left their menu item and keyset behind on shutdown
+      this.onMainWindowUnload({ window: win });
       this._addKeybinding(win);
       this._addMenuItem(win);
       if (isFirstRun && !shownWelcome) {
@@ -40,6 +42,8 @@ var ZoteroAudit = {
   shutdown() {
     if (this._dialog && !this._dialog.closed) this._dialog.close();
     this._dialog = null;
+
+    for (const window of Zotero.getMainWindows()) this.onMainWindowUnload({ window });
 
     if (this._chromeHandle) {
       this._chromeHandle.destruct();

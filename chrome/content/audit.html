@@ -199,6 +199,7 @@
   </div>
   <div id="statusbar">Loading…</div>
 
+  <script src="helpers.js"></script>
   <script>
     "use strict";
 
@@ -273,40 +274,22 @@
         try { return item.getField(field) || ""; } catch (e) { return ""; }
       }
 
-      function formatCreator(c) {
-        if (c.fieldMode === 1) return c.name || "";
-        const parts = [c.lastName, c.firstName].filter(Boolean);
-        return parts.length === 2 ? `${parts[0]}, ${parts[1]}` : parts[0] || "";
-      }
+      const strToDate = str => Zotero.Date.strToDate(str);
 
-      function parseYear(dateStr) {
-        if (!dateStr) return "";
-        const m = dateStr.match(/\b(\d{4})\b/);
-        return m ? m[1] : "";
-      }
+      const EDITABLE_FIELDS = ["type", "citationKey", "title", "shortTitle", "author", "year", "month"];
 
-      function parseMonth(dateStr) {
-        if (!dateStr) return "";
-        const iso = dateStr.match(/^\d{4}-(\d{2})/);
-        if (iso) return iso[1];
-        const map = {
-          january:"01", february:"02", march:"03", april:"04", may:"05", june:"06",
-          july:"07", august:"08", september:"09", october:"10", november:"11", december:"12",
-          jan:"01", feb:"02", mar:"03", apr:"04", jun:"06",
-          jul:"07", aug:"08", sep:"09", oct:"10", nov:"11", dec:"12",
+      function readItemFields(zitem) {
+        const date = AuditHelpers.parseDate(zitem.getField("date") || "", strToDate);
+        const first = zitem.getCreators()[0] || null;
+        return {
+          type: localizeType(zitem.itemType),
+          citationKey: getCitationKey(zitem),
+          title: zitem.getField("title") || "",
+          shortTitle: safeGetField(zitem, "shortTitle"),
+          author: first ? AuditHelpers.formatCreator(first) : "",
+          year: date.year,
+          month: date.month,
         };
-        const lower = dateStr.toLowerCase();
-        for (const [name, num] of Object.entries(map)) {
-          if (lower.includes(name)) return num;
-        }
-        return "";
-      }
-
-      function normalizeMonth(value) {
-        if (!value) return "";
-        const n = parseInt(value, 10);
-        if (!isNaN(n) && n >= 1 && n <= 12) return String(n).padStart(2, "0");
-        return parseMonth(value);
       }
 
       // ── Load items ─────────────────────────────────────────────────────────
@@ -316,23 +299,35 @@
       try { await Zotero.BetterBibTeX?.ready; } catch (e) {}
 
       const libraryID = Zotero.Libraries.userLibraryID;
-      const allZoteroItems = await Zotero.Items.getAll(libraryID);
-      const items = allZoteroItems
-        .filter(item => item.isRegularItem() && !item.deleted)
-        .map(item => {
-          const dateStr = item.getField("date") || "";
-          const first = item.getCreators()[0] || null;
-          return {
-            id: item.id,
-            type: localizeType(item.itemType),
-            citationKey: getCitationKey(item),
-            title: item.getField("title") || "",
-            shortTitle: safeGetField(item, "shortTitle"),
-            author: first ? formatCreator(first) : "",
-            year: parseYear(dateStr),
-            month: parseMonth(dateStr),
-          };
-        });
+      const isAuditable = zitem => zitem.libraryID === libraryID && zitem.isRegularItem() && !zitem.deleted;
+
+      const items = [];
+      let loadErrors = 0;
+      let firstLoadError = "";
+      try {
+        for (const zitem of await Zotero.Items.getAll(libraryID)) {
+          // One unreadable item must not block the whole table
+          try {
+            if (isAuditable(zitem)) items.push({ id: zitem.id, ...readItemFields(zitem) });
+          } catch (e) {
+            loadErrors++;
+            if (!firstLoadError) firstLoadError = `item ${zitem?.id}: ${e.message || e}`;
+          }
+        }
+      } catch (e) {
+        setStatus(`Error loading library: ${e.message || e}`, "error");
+        return;
+      }
+
+      function showSummary() {
+        const keyCount = items.filter(i => i.citationKey).length;
+        const bbtSuffix = _bbtNote ? ` | ${_bbtNote}` : "";
+        const errorSuffix = loadErrors ? ` | ${loadErrors} skipped (${firstLoadError})` : "";
+        setStatus(
+          `${items.length} item${items.length !== 1 ? "s" : ""} | ${keyCount} citation key${keyCount !== 1 ? "s" : ""}${errorSuffix}${bbtSuffix}`,
+          loadErrors ? "error" : ""
+        );
+      }
 
       // ── Sort ───────────────────────────────────────────────────────────────
 
@@ -357,7 +352,7 @@
             arrow.textContent = "";
           }
         });
-        rebuildTable();
+        renderRows();
       }
 
       document.querySelectorAll("th[data-sort]").forEach(th => {
@@ -414,7 +409,8 @@
             if (["note", "attachment", "annotation"].includes(typeName))
               throw new Error(`"${value}" is not a regular item type`);
             const typeID = Zotero.ItemTypes.getID(typeName);
-            if (typeID) zitem.setType(typeID);
+            if (!typeID) throw new Error(`Unknown item type: ${value}`);
+            zitem.setType(typeID);
             break;
           }
           case "citationKey": {
@@ -428,33 +424,16 @@
           case "shortTitle":
             zitem.setField(field, value);
             break;
-          case "author": {
-            const creators = zitem.getCreators();
-            const hasSep = value.includes(",");
-            const parts = value.split(",").map(s => s.trim());
-            const updated = {
-              lastName: parts[0] || "",
-              firstName: hasSep ? (parts[1] || "") : "",
-              fieldMode: hasSep ? 0 : 1,
-            };
-            if (creators.length > 0) {
-              creators[0] = { ...creators[0], ...updated };
-            } else {
-              creators.push({ ...updated, creatorType: "author" });
-            }
-            zitem.setCreators(creators);
+          case "author":
+            zitem.setCreators(AuditHelpers.editFirstCreator(zitem.getCreators(), value));
             break;
-          }
           case "year":
-          case "month": {
-            const existing = zitem.getField("date") || "";
-            const yr = field === "year" ? value : parseYear(existing);
-            const mo = field === "month" ? normalizeMonth(value) : parseMonth(existing);
-            zitem.setField("date", yr ? (mo ? `${yr}-${String(mo).padStart(2, "0")}` : yr) : "");
+          case "month":
+            zitem.setField("date", AuditHelpers.editDate(zitem.getField("date") || "", field, value, strToDate));
             break;
-          }
         }
         await zitem.saveTx();
+        return zitem;
       }
 
       // ── Table ──────────────────────────────────────────────────────────────
@@ -484,14 +463,14 @@
           setStatus("Saving…", "saving");
 
           try {
-            await saveField(item, field, newVal.trim());
-            item[field] = newVal.trim();
-            input._saved = newVal;
+            const zitem = await saveField(item, field, newVal.trim());
+            // Show what Zotero stored, not what was typed
+            applyFields(rowRefs.get(item.id), readItemFields(zitem));
             setStatus(`Saved — ${item.title || item.citationKey || item.id}`);
           } catch (e) {
             setStatus(`Error saving: ${e.message || e}`, "error");
-            input.value = input._saved;
-            updateCellClass(td, input._saved);
+            input.value = input._saved = item[field];
+            updateCellClass(td, item[field]);
           }
         });
 
@@ -529,10 +508,8 @@
         return td;
       }
 
-      // Maps a Zotero item id → the live row's data object and cell inputs,
-      // so external metadata changes can refresh cells in place. Rebuilt on
-      // every rebuildTable() (sort) since the DOM nodes are recreated.
-      const EDITABLE_FIELDS = ["type", "citationKey", "title", "shortTitle", "author", "year", "month"];
+      // Maps a Zotero item id → the row's data object, <tr> and cell inputs, so
+      // external changes can refresh cells in place and sorting can move rows.
       const rowRefs = new Map();
 
       function buildRow(item) {
@@ -544,49 +521,25 @@
           tr.appendChild(td);
         }
         tr.appendChild(makeGoCell(item));
-        rowRefs.set(item.id, { item, inputs });
+        rowRefs.set(item.id, { item, inputs, tr });
         return tr;
       }
 
-      function rebuildTable() {
-        tbody.textContent = "";
-        rowRefs.clear();
+      // Puts the rows in `items` order, reusing each item's existing <tr>.
+      function renderRows() {
         const frag = document.createDocumentFragment();
-        for (const item of items) frag.appendChild(buildRow(item));
+        for (const item of items) frag.appendChild(rowRefs.get(item.id)?.tr || buildRow(item));
         tbody.appendChild(frag);
       }
 
       // ── Live sync: reflect external Zotero edits into open rows ─────────────
 
-      function readItemFields(zitem) {
-        const dateStr = zitem.getField("date") || "";
-        const first = zitem.getCreators()[0] || null;
-        return {
-          type: localizeType(zitem.itemType),
-          citationKey: getCitationKey(zitem),
-          title: zitem.getField("title") || "",
-          shortTitle: safeGetField(zitem, "shortTitle"),
-          author: first ? formatCreator(first) : "",
-          year: parseYear(dateStr),
-          month: parseMonth(dateStr),
-        };
-      }
-
-      async function refreshRow(ref) {
-        let zitem;
-        try {
-          zitem = await Zotero.Items.getAsync(ref.item.id);
-        } catch (e) {
-          return;
-        }
-        if (!zitem) return;
-
-        const fresh = readItemFields(zitem);
+      function applyFields(ref, fresh) {
+        if (!ref) return; // row was removed while its save was in flight
         for (const field of EDITABLE_FIELDS) {
           const value = fresh[field];
           ref.item[field] = value;
           const input = ref.inputs[field];
-          if (!input) continue;
           // Don't clobber a cell the user is actively editing.
           if (input === document.activeElement) continue;
           input.value = value;
@@ -595,12 +548,44 @@
         }
       }
 
+      function removeRow(id) {
+        const ref = rowRefs.get(id);
+        if (!ref) return;
+        ref.tr.remove();
+        rowRefs.delete(id);
+        items.splice(items.indexOf(ref.item), 1);
+        showSummary();
+      }
+
+      // Also covers a restore from the trash, which Zotero reports as "modify".
+      async function syncRow(id) {
+        const zitem = await Zotero.Items.getAsync(id);
+        if (!zitem || !isAuditable(zitem)) {
+          removeRow(id);
+          return;
+        }
+        const fresh = readItemFields(zitem);
+        const ref = rowRefs.get(id);
+        if (ref) {
+          applyFields(ref, fresh);
+        } else {
+          const item = { id, ...fresh };
+          items.push(item);
+          tbody.appendChild(buildRow(item));
+          showSummary();
+        }
+      }
+
       const notifierObserver = {
         notify: async (event, type, ids /*, extraData */) => {
-          if (type !== "item" || event !== "modify") return;
-          for (const id of ids) {
-            const ref = rowRefs.get(id) || rowRefs.get(Number(id));
-            if (ref) await refreshRow(ref);
+          if (type !== "item") return;
+          for (const id of ids.map(Number)) {
+            try {
+              if (event === "trash" || event === "delete") removeRow(id);
+              else if (event === "add" || event === "modify") await syncRow(id);
+            } catch (e) {
+              setStatus(`Error refreshing item ${id}: ${e.message || e}`, "error");
+            }
           }
         },
       };
@@ -612,10 +597,8 @@
         try { Zotero.Notifier.unregisterObserver(notifierID); } catch (e) {}
       });
 
-      rebuildTable();
-      const keyCount = items.filter(i => i.citationKey).length;
-      const bbtSuffix = _bbtNote ? ` | ${_bbtNote}` : "";
-      setStatus(`${items.length} item${items.length !== 1 ? "s" : ""} | ${keyCount} citation key${keyCount !== 1 ? "s" : ""}${bbtSuffix}`);
+      renderRows();
+      showSummary();
     })();
   </script>
 </body>
