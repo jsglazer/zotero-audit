@@ -8,7 +8,7 @@ A Zotero 7–10 plugin that opens a full-library metadata table you can browse, 
 
 - **Spreadsheet-style view** of every regular item in your library
 - **Inline editing** — click any cell and type; changes save to Zotero on blur
-- **Live sync** — edits made in the main Zotero window while the table is open refresh the affected rows automatically (a cell you're actively editing is never overwritten)
+- **Live sync** — edits made in the main Zotero window while the table is open refresh the affected rows automatically, and added, trashed, restored or deleted items appear or disappear (a cell you're actively editing is never overwritten)
 - **Open-in-Zotero arrow** — the → button on each row selects that item in the main window and highlights blue so you can see which row you last jumped to (only one at a time)
 - **Column sort** — click any header to sort ascending; click again to reverse
 - **Citation ID column** — reads auto-generated and pinned keys from [Better BibTeX](https://retorque.re/zotero-better-bibtex/) (falls back to `Citation Key:` in the Extra field)
